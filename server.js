@@ -124,8 +124,11 @@ function imageArgs(src, out, o) {
 
 // Videos: H.264 High, yuv420p, crf 16, exactly 30 fps (24/25 fps get frames repeated, 60 fps get frames dropped;
 // the length never changes), BT.709 SDR colour, audio removed or replaced by silence.
-function videoArgs(src, out, o) {
-  const vf = `${scaleChain(o)},fps=${FPS},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv`;
+// The output gets exactly as many 30 fps frames as the source's full (container) duration needs, rounded up,
+// so it is never shorter than the source: the last frame is held (tpad) if the video stream ends early.
+function videoArgs(src, out, o, duration) {
+  const frames = Math.max(1, Math.ceil(duration * FPS - 0.001));
+  const vf = `${scaleChain(o)},fps=${FPS},tpad=stop_mode=clone:stop_duration=${(duration + 1).toFixed(3)},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv`;
   const audio = o.silentAudio
     ? ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100']
     : [];
@@ -133,7 +136,7 @@ function videoArgs(src, out, o) {
     ? ['-map', '0:v:0', '-map', '1:a:0', '-c:a', 'aac', '-b:a', '256k', '-shortest']
     : ['-map', '0:v:0', '-an'];
   return [
-    '-i', src, ...audio, '-vf', vf, ...map,
+    '-i', src, ...audio, '-vf', vf, ...map, '-frames:v', String(frames),
     '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-crf', '16', '-preset', 'slow',
     '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
     '-movflags', '+faststart', '-map_metadata', '-1', out,
@@ -171,7 +174,7 @@ async function processItem(job, item, sourceInfo) {
 
   if (item.kind === 'video') {
     if (item.W % 2 || item.H % 2) throw new Error('H.264 yuv420p needs even width and height');
-    await ffmpeg(videoArgs(src, out, o), info.duration, (p) => (item.progress = p));
+    await ffmpeg(videoArgs(src, out, o, info.duration), info.duration, (p) => (item.progress = p));
   } else {
     await ffmpeg(imageArgs(src, out, o));
   }
@@ -188,7 +191,8 @@ async function processItem(job, item, sourceInfo) {
     if (Math.abs(r.fps - FPS) > 0.01) problems.push(`${r.fps.toFixed(2)} fps, expected ${FPS}`);
     if (r.duration < 5 || r.duration > 30) item.warnings.push(`${r.duration.toFixed(2)}s: Apple header/search videos must be 5–30 s`);
     else if (r.duration < 15) item.warnings.push(`${r.duration.toFixed(2)}s: fine for header/search (5–30 s), too short for an app preview (15–30 s)`);
-    if (Math.abs(r.duration - info.duration) > 0.1) item.warnings.push(`duration ${r.duration.toFixed(2)}s vs source ${info.duration.toFixed(2)}s`);
+    if (r.duration < info.duration - 0.5 / FPS || r.duration > info.duration + 1.5 / FPS)
+      problems.push(`duration ${r.duration.toFixed(3)}s vs source ${info.duration.toFixed(3)}s`);
     item.details = `${r.fps.toFixed(2)} fps · ${r.duration.toFixed(2)}s · ${r.audioStreams ? 'silent audio' : 'no audio'}`;
   } else {
     item.details = r.pixFmt;
