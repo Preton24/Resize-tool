@@ -29,16 +29,23 @@ fetch('/api/presets').then((r) => r.json()).then((groups) => {
   }
 });
 
-function addCustom() {
-  const m = /^\s*(\d+)\s*[x×*, ]\s*(\d+)\s*$/i.exec($('#custom').value);
-  if (!m) return alert('Enter a size like 1242x2688');
+// Accepts "1242x2688", "1242 × 2688", "1242 by 2688 px", "1242, 2688", … Returns true if a size was added.
+function addCustom({ quiet = false } = {}) {
+  const v = $('#custom').value.trim();
+  if (!v) return false;
+  const m = /^(\d{2,5})\s*(?:px)?\s*(?:x|×|\*|,|by|\s)\s*(\d{2,5})\s*(?:px)?$/i.exec(v);
+  if (!m) { if (!quiet) alert('Enter a size like 1242x2688'); return false; }
   const size = `${+m[1]}x${+m[2]}`;
-  if (!state.sizes.has(size)) $('#custom-chips').append(chip(size, true));
+  const existing = [...document.querySelectorAll('.chip')].find((c) => c.textContent === fmt(size));
+  if (existing) { if (!existing.classList.contains('on')) existing.click(); }
+  else $('#custom-chips').append(chip(size, true));
   $('#custom').value = '';
   update();
+  return true;
 }
-$('#add-custom').onclick = addCustom;
-$('#custom').onkeydown = (e) => e.key === 'Enter' && addCustom();
+$('#add-custom').onclick = () => addCustom();
+$('#custom').addEventListener('keydown', (e) => { if (e.key === 'Enter') addCustom(); });
+$('#custom').oninput = () => update();
 
 // ---------- files ----------
 
@@ -123,12 +130,14 @@ function update() {
       <td>${note}</td></tr>`);
   }
   $('#inputs').hidden = $('#clear').hidden = !state.files.length;
-  $('#process').disabled = !state.files.length || !state.sizes.size || state.running;
+  $('#process').disabled = !state.files.length || !(state.sizes.size || $('#custom').value.trim()) || state.running;
 }
 
 // ---------- process ----------
 
 $('#process').onclick = async () => {
+  addCustom({ quiet: true }); // a size typed but not yet added still counts
+  if (!state.sizes.size) return alert('Pick at least one size');
   const body = {
     uploadId: state.uploadId,
     sizes: [...state.sizes],
