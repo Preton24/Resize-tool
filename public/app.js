@@ -96,11 +96,14 @@ async function uploadFiles(list) {
 }
 
 $('#clear').onclick = () => {
+  if (state.uploadId) fetch(`/api/upload/${state.uploadId}`, { method: 'DELETE' });
   state.uploadId = null;
   state.files = [];
   $('#upload-status').textContent = '';
   update();
 };
+// Let the server delete the source files when the tab closes.
+addEventListener('pagehide', () => state.uploadId && fetch(`/api/upload/${state.uploadId}`, { method: 'DELETE', keepalive: true }));
 
 // ---------- render ----------
 
@@ -137,23 +140,44 @@ $('#process').onclick = async () => {
   };
   state.running = true;
   update();
-  $('#download').hidden = true;
+  $('#process-status').textContent = 'Processing…';
   const r = await (await fetch('/api/process', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
-  if (r.error) { alert(r.error); state.running = false; return update(); }
-  $('#process-status').textContent = `Writing to ${r.outDir}`;
-  poll(r.jobId);
+  if (r.error) { alert(r.error); state.running = false; $('#process-status').textContent = ''; return update(); }
+  poll(r.jobId, body);
 };
 
-async function poll(jobId) {
+async function poll(jobId, settings) {
   const job = await (await fetch(`/api/jobs/${jobId}`)).json();
   renderResults(job);
-  if (!job.done) return setTimeout(() => poll(jobId), 700);
+  if (!job.done) return setTimeout(() => poll(jobId, settings), 700);
+
+  // Pull every finished output into this browser, then tell the server to delete them.
+  const ok = job.items.filter((i) => i.state === 'done');
+  for (const i of job.items) {
+    const f = state.files.find((x) => x.path === i.src);
+    if (!i.before && f) i.before = { width: f.width, height: f.height, fps: f.fps, duration: f.duration };
+  }
+  const run = {
+    id: job.runId + '_' + jobId.slice(0, 4), date: Date.now(), settings,
+    items: job.items.map(({ src, out, kind, state, measured, details, warnings, error, before, after }) =>
+      ({ src, out, kind, state, measured, details, warnings, error, before, after })),
+  };
+  try {
+    for (const [n, i] of ok.entries()) {
+      $('#process-status').textContent = `Saving to this browser… ${n + 1}/${ok.length}`;
+      const res = await fetch(`/api/jobs/${jobId}/file?out=${encodeURIComponent(i.out)}`);
+      if (!res.ok) throw new Error(`${i.out}: ${res.status}`);
+      await db.put('files', await res.blob(), [run.id, i.out]);
+    }
+    await db.put('runs', run);
+    $('#process-status').textContent = `Done: ${ok.length}/${job.items.length} OK, saved in History below`;
+  } catch (e) {
+    $('#process-status').textContent = `Could not save results in this browser: ${e.message}`;
+  }
+  fetch(`/api/jobs/${jobId}`, { method: 'DELETE' });
   state.running = false;
   update();
-  const ok = job.items.filter((i) => i.state === 'done').length;
-  $('#process-status').textContent = `Done: ${ok}/${job.items.length} OK · ${job.outDir}`;
-  $('#download').href = `/api/jobs/${jobId}/zip`;
-  $('#download').hidden = !ok;
+  renderHistory();
 }
 
 function renderResults(job) {
@@ -163,14 +187,184 @@ function renderResults(job) {
     const icon = i.state === 'done' ? '<span class="ok">✓</span>'
       : i.state === 'error' ? '<span class="bad">✗</span>'
       : i.state === 'running' ? `${Math.round(i.progress * 100)}%` : '…';
-    const notes = [
-      i.error && `<span class="bad">${esc(i.error)}</span>`,
-      ...i.warnings.map((w) => `<span class="warn">⚠ ${esc(w)}</span>`),
-      i.details && `<span class="muted">${esc(i.details)}</span>`,
-    ].filter(Boolean).join('<br>');
     tbody.insertAdjacentHTML('beforeend', `<tr>
       <td>${icon}</td><td class="mono">${esc(i.out)}</td>
-      <td class="mono">${i.measured ? fmt(i.measured) : ''}</td><td>${notes}</td></tr>`);
+      <td class="mono">${i.measured ? fmt(i.measured) : ''}</td><td>${notesHtml(i)}</td></tr>`);
   }
   $('#results').hidden = false;
+}
+
+const notesHtml = (i) => [
+  i.error && `<span class="bad">${esc(i.error)}</span>`,
+  ...(i.warnings || []).map((w) => `<span class="warn">⚠ ${esc(w)}</span>`),
+  i.details && `<span class="muted">${esc(i.details)}</span>`,
+].filter(Boolean).join('<br>');
+
+// ---------- history (IndexedDB, in this browser only) ----------
+
+const db = (() => {
+  const open = new Promise((res, rej) => {
+    const r = indexedDB.open('resize-tool', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('runs', { keyPath: 'id' }); r.result.createObjectStore('files'); };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  const tx = async (store, mode, fn) => {
+    const d = await open;
+    return new Promise((res, rej) => {
+      const t = d.transaction(store, mode);
+      const req = fn(t.objectStore(store));
+      t.oncomplete = () => res(req?.result);
+      t.onerror = t.onabort = () => rej(t.error);
+    });
+  };
+  return {
+    put: (store, val, key) => tx(store, 'readwrite', (s) => s.put(val, key)),
+    get: (store, key) => tx(store, 'readonly', (s) => s.get(key)),
+    all: (store) => tx(store, 'readonly', (s) => s.getAll()),
+    del: (store, key) => tx(store, 'readwrite', (s) => s.delete(key)),
+    clear: () => Promise.all(['runs', 'files'].map((st) => tx(st, 'readwrite', (s) => s.clear()))),
+  };
+})();
+
+const baseName = (p) => p.split('/').pop();
+function saveBlob(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}
+
+// "886x1920/en/clip.mp4" -> { size: "886x1920", file: "en/clip.mp4" }
+const splitOut = (out) => { const k = out.indexOf('/'); return { size: out.slice(0, k), file: out.slice(k + 1) }; };
+
+const UPSCALE_WARNING = /smaller than target: upscaled/;
+
+// Before/after values; older saved runs only have text, so read what we can from it.
+function beforeAfter(i) {
+  const before = { ...i.before }, after = { ...i.after };
+  const src = /source (\d+)x(\d+)/.exec((i.warnings || []).join(' '));
+  if (!before.width && src) Object.assign(before, { width: +src[1], height: +src[2] });
+  if (!after.width && i.measured) {
+    const [w, h] = i.measured.split('x').map(Number);
+    Object.assign(after, { width: w, height: h });
+  }
+  const d = /([\d.]+) fps · ([\d.]+)s/.exec(i.details || '');
+  if (d) {
+    after.fps ??= +d[1];
+    after.duration ??= +d[2];
+  }
+  return { before, after };
+}
+
+// One row per output, newest run first.
+async function renderHistory() {
+  const runs = (await db.all('runs')).sort((a, b) => b.date - a.date);
+  const rows = runs.flatMap((run) => run.items.map((i) => ({ run, i })));
+  $('#history').hidden = !rows.length;
+  $('#history-empty').hidden = !!rows.length;
+  $('#clear-history').hidden = !rows.length;
+  $('#download-history').hidden = !rows.some(({ i }) => i.state === 'done');
+
+  const dims = (v) => (v?.width ? `${v.width}×${v.height}` : '—');
+  const rate = (v) => (v?.fps ? `${+v.fps.toFixed(2)}` : '—');
+  // "After" is highlighted only when it differs from "before".
+  const pair = (f, b, a, done) => {
+    const bs = f(b), as = done ? f(a) : '—';
+    return `<td class="mono">${bs}</td><td class="mono${as !== bs && as !== '—' && bs !== '—' ? ' changed' : ''}">${as}</td>`;
+  };
+
+  $('#history tbody').innerHTML = rows.map(({ run, i }, n) => {
+    const { size, file } = splitOut(i.out);
+    const { before, after } = beforeAfter(i);
+    const done = i.state === 'done';
+    const isVideo = i.kind === 'video' || /\.mp4$/i.test(i.out);
+    const duration = after.duration || before.duration;
+    const issues = [i.error && `<span class="bad">${esc(i.error)}</span>`,
+      ...(i.warnings || []).filter((w) => !UPSCALE_WARNING.test(w)).map((w) => `<span class="warn">⚠ ${esc(w)}</span>`)]
+      .filter(Boolean).join('<br>');
+    return `<tr>
+      <td class="muted">${n + 1}</td>
+      <td><span class="file-name">${esc(baseName(file))}</span>
+        <div class="muted small-meta">${new Date(run.date).toLocaleString()} · ${esc(run.settings.mode)}${file.includes('/') ? ` · ${esc(file.slice(0, file.lastIndexOf('/')))}` : ''}</div>
+        ${issues ? `<div class="small-meta">${issues}</div>` : ''}</td>
+      ${pair(dims, before, after.width ? after : { width: +size.split('x')[0], height: +size.split('x')[1] }, done)}
+      <td class="mono">${isVideo && duration ? `${duration.toFixed(2)}s` : '—'}</td>
+      ${isVideo ? pair(rate, before, after, done) : '<td class="mono">—</td><td class="mono">—</td>'}
+      <td class="right">${done
+        ? `<button class="btn dl" data-run="${esc(run.id)}" data-out="${esc(i.out)}">Download</button>`
+        : '<span class="bad">Failed</span>'}</td></tr>`;
+  }).join('');
+
+  $('#history').querySelectorAll('button.dl').forEach((b) => (b.onclick = async () => {
+    const { size, file } = splitOut(b.dataset.out);
+    const blob = await db.get('files', [b.dataset.run, b.dataset.out]);
+    const name = baseName(file).replace(/(\.[^.]+)$/, `_${size}$1`); // clip_886x1920.mp4
+    blob ? saveBlob(blob, name) : alert('This file is no longer stored in the browser.');
+  }));
+}
+
+// Every run in one zip, each in its own folder.
+$('#download-history').onclick = async () => {
+  const files = [];
+  for (const run of await db.all('runs')) {
+    for (const i of run.items.filter((i) => i.state === 'done')) {
+      const blob = await db.get('files', [run.id, i.out]);
+      if (blob) files.push({ name: `${run.id}/${i.out}`, blob });
+    }
+  }
+  if (files.length) saveBlob(await makeZip(files), 'resize-tool-history.zip');
+};
+
+$('#clear-history').onclick = async () => {
+  if (!confirm('Delete all saved results from this browser?')) return;
+  await db.clear();
+  renderHistory();
+};
+
+renderHistory();
+navigator.storage?.persist?.();
+
+// ---------- zip (store only: images/videos are already compressed) ----------
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+async function makeZip(files) {
+  const parts = [], central = [];
+  let offset = 0;
+  for (const { name, blob } of files) {
+    const nameBytes = new TextEncoder().encode(name);
+    const crc = crc32(new Uint8Array(await blob.arrayBuffer()));
+    const head = (sig, extra) => {
+      const b = new DataView(new ArrayBuffer(extra));
+      b.setUint32(0, sig, true);
+      return b;
+    };
+    const local = head(0x04034b50, 30);
+    local.setUint16(4, 20, true); local.setUint16(6, 0x0800, true); // UTF-8 names
+    local.setUint32(14, crc, true); local.setUint32(18, blob.size, true); local.setUint32(22, blob.size, true);
+    local.setUint16(26, nameBytes.length, true);
+    const cen = head(0x02014b50, 46);
+    cen.setUint16(4, 20, true); cen.setUint16(6, 20, true); cen.setUint16(8, 0x0800, true);
+    cen.setUint32(16, crc, true); cen.setUint32(20, blob.size, true); cen.setUint32(24, blob.size, true);
+    cen.setUint16(28, nameBytes.length, true); cen.setUint32(42, offset, true);
+    parts.push(local, nameBytes, blob);
+    central.push(cen, nameBytes);
+    offset += 30 + nameBytes.length + blob.size;
+  }
+  const cenSize = central.reduce((n, p) => n + p.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cenSize, true); end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end], { type: 'application/zip' });
 }

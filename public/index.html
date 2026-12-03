@@ -73,7 +73,23 @@
         <thead><tr><th></th><th>Output</th><th>Measured</th><th>Notes</th></tr></thead>
         <tbody></tbody>
       </table>
-      <a id="download" class="btn" hidden>Download all (.zip)</a>
+    </section>
+
+    <section>
+      <div class="history-head">
+        <h2>History <span class="muted">(saved in this browser only, never on the server)</span></h2>
+        <span class="history-actions"><button id="download-history" class="btn" hidden>Download all</button> <button id="clear-history" class="link" hidden>Clear history</button></span>
+      </div>
+      <p id="history-empty" class="muted">Nothing yet. Processed files are saved here, in this browser only.</p>
+      <div class="table-wrap">
+      <table id="history" hidden>
+        <thead>
+          <tr><th rowspan="2">#</th><th rowspan="2">Title</th><th colspan="2">Dimensions</th><th rowspan="2">Duration</th><th colspan="2">FPS</th><th rowspan="2"></th></tr>
+          <tr class="sub"><th>Before</th><th>After</th><th>Before</th><th>After</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      </div>
     </section>
   </main>
   <script src="app.js"></script>

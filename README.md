@@ -16,8 +16,10 @@ npm start   # open http://localhost:3000
 1. Drop files or folders (folder structure is kept).
 2. Pick preset sizes or add a custom `W x H`.
 3. Choose a mode (Cover / Fit / Stretch) and a crop anchor.
-4. Process, then **Download all (.zip)**.
+4. Process. Results are saved in the **History** panel, where you can download single files or a zip.
 
-Outputs go to `output/<timestamp>/<WxH>/...`. Images are saved without alpha. Videos are H.264 MP4 at 30 fps with no audio, and their length is never changed.
+Nothing is stored on the server. Uploads and outputs sit in a temp folder only while processing, and are deleted
+once the browser has them (or after an hour). History lives in your browser (IndexedDB) until you delete it.
+Images are saved without alpha. Videos are H.264 MP4 at 30 fps with no audio, and their length is never changed.
 
 Edit `presets.json` to change the size presets (just reload the page).

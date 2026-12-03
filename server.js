@@ -1,26 +1,30 @@
 // Resize tool: crops/resizes images and videos to EXACT pixel sizes with ffmpeg.
 const express = require('express');
 const multer = require('multer');
-const archiver = require('archiver');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const PORT = process.env.PORT || 3000;
 const BREW = '/opt/homebrew/bin';
 const FFMPEG = fs.existsSync(`${BREW}/ffmpeg`) ? `${BREW}/ffmpeg` : 'ffmpeg';
 const FFPROBE = fs.existsSync(`${BREW}/ffprobe`) ? `${BREW}/ffprobe` : 'ffprobe';
-const UPLOADS = path.join(__dirname, 'uploads');
-const OUTPUT = path.join(__dirname, 'output');
+// Nothing is kept on the server: uploads and outputs live in a temp folder and are deleted as soon as the
+// browser has downloaded them (the browser keeps the results in its own history), or after an hour at most.
+const WORK = path.join(os.tmpdir(), 'resize-tool');
+const UPLOADS = path.join(WORK, 'uploads');
+const OUTPUT = path.join(WORK, 'output');
+const MAX_AGE = 60 * 60 * 1000;
 const PRESETS = path.join(__dirname, 'presets.json');
 
 const IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.webp', '.heic', '.heif', '.tif', '.tiff', '.bmp', '.gif'];
 const VIDEO_EXT = ['.mov', '.mp4', '.m4v', '.webm', '.mkv', '.avi'];
 const FPS = 30; // always output exactly 30 fps: header/search videos must be 30 or 60, previews max 30
 
-// Uploads are temporary: start clean every time.
-fs.rmSync(UPLOADS, { recursive: true, force: true });
+// Start clean every time.
+fs.rmSync(WORK, { recursive: true, force: true });
 fs.mkdirSync(path.join(UPLOADS, '_tmp'), { recursive: true });
 fs.mkdirSync(OUTPUT, { recursive: true });
 
@@ -170,7 +174,6 @@ async function processItem(job, item, sourceInfo) {
 
   const info = sourceInfo[item.src] ||= await probe(src);
   item.source = `${info.width}x${info.height}`;
-  if (info.width < item.W || info.height < item.H) item.warnings.push(`source ${item.source} is smaller than target: upscaled, may look soft`);
 
   if (item.kind === 'video') {
     if (item.W % 2 || item.H % 2) throw new Error('H.264 yuv420p needs even width and height');
@@ -182,6 +185,10 @@ async function processItem(job, item, sourceInfo) {
   // Verify the real output with ffprobe.
   const r = await probe(out);
   item.measured = `${r.width}x${r.height}`;
+  const pick = ({ width, height, fps, duration }) =>
+    item.kind === 'video' ? { width, height, fps, duration } : { width, height };
+  item.before = pick(info);
+  item.after = pick(r);
   const problems = [];
   if (r.width !== item.W || r.height !== item.H) problems.push(`dimensions ${item.measured} ≠ ${item.W}x${item.H}`);
   if (item.kind === 'image' && /^(rgba|bgra|argb|abgr|ya\d|yuva|gbrap|pal8)/.test(r.pixFmt)) problems.push(`has alpha (${r.pixFmt})`);
@@ -216,15 +223,26 @@ async function runJob(job) {
     }
     item.progress = 1;
   }
+  job.finishedAt = Date.now();
   job.done = true;
 }
 
 // ---------- routes ----------
 
 const app = express();
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, 'public'), { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
 
 app.get('/api/presets', (req, res) => res.type('json').send(fs.readFileSync(PRESETS, 'utf8')));
+
+const uploadsSeen = new Map(); // uploadId -> last used
+
+// The browser is done with a set of source files ("Clear files", or the page was closed).
+app.delete('/api/upload/:id', (req, res) => {
+  const id = safeRel(req.params.id);
+  if (id && id !== '_tmp') fs.rmSync(path.join(UPLOADS, id), { recursive: true, force: true });
+  uploadsSeen.delete(id);
+  res.json({ ok: true });
+});
 
 const upload = multer({ dest: path.join(UPLOADS, '_tmp') });
 
@@ -232,6 +250,7 @@ const upload = multer({ dest: path.join(UPLOADS, '_tmp') });
 app.post('/api/upload', upload.array('files'), async (req, res) => {
   const id = /^[a-f0-9]{16}$/.test(req.body.uploadId || '') ? req.body.uploadId : crypto.randomBytes(8).toString('hex');
   const dir = path.join(UPLOADS, id);
+  uploadsSeen.set(id, Date.now());
   let paths = [];
   try { paths = JSON.parse(req.body.paths || '[]'); } catch {}
   const files = [], skipped = [];
@@ -256,6 +275,7 @@ app.post('/api/process', express.json(), (req, res) => {
   const b = req.body || {};
   const srcDir = path.join(UPLOADS, safeRel(b.uploadId || ''));
   if (!b.uploadId || !fs.existsSync(srcDir)) return res.status(400).json({ error: 'unknown uploadId' });
+  uploadsSeen.set(safeRel(b.uploadId), Date.now());
   const sizes = [...new Set(b.sizes || [])].map(parseSize);
   if (!sizes.length || sizes.some((s) => !s)) return res.status(400).json({ error: 'sizes must be like "1290x2796"' });
   const opts = {
@@ -267,7 +287,7 @@ app.post('/api/process', express.json(), (req, res) => {
   };
 
   const runId = runStamp();
-  const job = { id: crypto.randomBytes(8).toString('hex'), runId, srcDir, outDir: path.join(OUTPUT, runId), opts, items: [], done: false };
+  const job = { id: crypto.randomBytes(8).toString('hex'), runId, uploadId: safeRel(b.uploadId), srcDir, outDir: path.join(OUTPUT, runId), opts, items: [], done: false };
   const files = listFiles(srcDir).filter(kindOf);
   for (const { W, H } of sizes) {
     for (const src of files) {
@@ -280,25 +300,46 @@ app.post('/api/process', express.json(), (req, res) => {
   fs.mkdirSync(job.outDir, { recursive: true });
   jobs.set(job.id, job);
   queue = queue.then(() => runJob(job));
-  res.json({ jobId: job.id, runId, outDir: job.outDir });
+  res.json({ jobId: job.id, runId });
 });
 
 app.get('/api/jobs/:id', (req, res) => {
   const job = jobs.get(req.params.id);
   if (!job) return res.status(404).json({ error: 'unknown job' });
-  const { id, runId, outDir, items, done } = job;
-  res.json({ id, runId, outDir, items, done });
+  const { id, runId, items, done } = job;
+  res.json({ id, runId, items, done });
 });
 
-app.get('/api/jobs/:id/zip', (req, res) => {
+// One finished output; the browser fetches each once and stores it in its own history.
+app.get('/api/jobs/:id/file', (req, res) => {
   const job = jobs.get(req.params.id);
-  if (!job) return res.status(404).send('unknown job');
-  res.attachment(`${job.runId}.zip`);
-  const zip = archiver('zip', { store: true }); // media is already compressed
-  zip.on('error', (e) => res.destroy(e));
-  zip.pipe(res);
-  zip.directory(job.outDir, false);
-  zip.finalize();
+  const item = job?.items.find((i) => i.out === req.query.out && i.state === 'done');
+  if (!item) return res.status(404).send('not found');
+  res.sendFile(path.join(job.outDir, item.out));
 });
+
+// The browser has everything it needs: delete the outputs.
+app.delete('/api/jobs/:id', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (job?.done) dropJob(job);
+  res.json({ ok: true });
+});
+
+function dropJob(job) {
+  fs.rmSync(job.outDir, { recursive: true, force: true });
+  jobs.delete(job.id);
+}
+
+// Safety net for tabs that were closed mid-way: delete anything older than MAX_AGE.
+setInterval(() => {
+  const old = Date.now() - MAX_AGE;
+  for (const job of jobs.values()) if (job.done && job.finishedAt < old) dropJob(job);
+  for (const [id, t] of uploadsSeen) {
+    if (t < old && ![...jobs.values()].some((j) => !j.done && j.uploadId === id)) {
+      fs.rmSync(path.join(UPLOADS, id), { recursive: true, force: true });
+      uploadsSeen.delete(id);
+    }
+  }
+}, 5 * 60 * 1000).unref();
 
 app.listen(PORT, () => console.log(`Resize tool: http://localhost:${PORT}`));
