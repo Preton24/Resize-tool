@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Resize tool</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>Resize tool</h1>
+
+    <section>
+      <h2>1. Files</h2>
+      <div id="drop" class="drop">
+        Drop files or folders here
+        <div class="drop-actions">
+          <label class="btn">Choose files<input id="pick-files" type="file" multiple hidden></label>
+          <label class="btn">Choose folder<input id="pick-folder" type="file" webkitdirectory hidden></label>
+        </div>
+      </div>
+      <p id="upload-status" class="muted"></p>
+      <table id="inputs" hidden>
+        <thead><tr><th>File</th><th>Type</th><th>Source size</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <button id="clear" class="link" hidden>Clear files</button>
+    </section>
+
+    <section>
+      <h2>2. Sizes</h2>
+      <div id="presets"></div>
+      <div class="row">
+        <input id="custom" type="text" placeholder="W × H, e.g. 1242x2688" size="22">
+        <button id="add-custom" class="btn">Add</button>
+        <span id="custom-chips"></span>
+      </div>
+    </section>
+
+    <section class="options">
+      <div>
+        <h2>3. Mode</h2>
+        <div class="seg" id="mode">
+          <label><input type="radio" name="mode" value="cover" checked> Cover</label>
+          <label><input type="radio" name="mode" value="fit"> Fit</label>
+          <label><input type="radio" name="mode" value="stretch"> Stretch</label>
+        </div>
+        <label class="small">Pad / background colour <input id="color" type="color" value="#ffffff"></label>
+      </div>
+      <div>
+        <h2>4. Crop anchor</h2>
+        <div class="seg" id="anchor">
+          <label><input type="radio" name="anchor" value="center" checked> Center</label>
+          <label><input type="radio" name="anchor" value="top"> Top</label>
+          <label><input type="radio" name="anchor" value="bottom"> Bottom</label>
+          <label><input type="radio" name="anchor" value="left"> Left</label>
+          <label><input type="radio" name="anchor" value="right"> Right</label>
+        </div>
+      </div>
+      <div>
+        <h2>Output</h2>
+        <label class="small">Images
+          <select id="image-format"><option value="png">PNG</option><option value="jpg">JPG</option></select>
+        </label>
+        <label class="small"><input id="silent-audio" type="checkbox"> Add silent audio track (videos)</label>
+      </div>
+    </section>
+
+    <section>
+      <button id="process" class="btn primary" disabled>Process</button>
+      <span id="process-status" class="muted"></span>
+      <table id="results" hidden>
+        <thead><tr><th></th><th>Output</th><th>Measured</th><th>Notes</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <a id="download" class="btn" hidden>Download all (.zip)</a>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

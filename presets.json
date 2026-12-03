@@ -1,0 +1,13 @@
+[
+  { "name": "Ads: header", "sizes": ["3840x1646"], "note": "image (PNG) or video (30/60 fps, 5–30 s) · safe area 1646×661 at x 1097, y 493" },
+  { "name": "Ads: search results", "sizes": ["1920x1280", "3840x2560"], "note": "image (JPG/PNG) or video (30/60 fps, 5–30 s, muted) · safe area max 2168×1030 at x 836, y 765" },
+  { "name": "Ads: universal asset", "sizes": ["5244x2950"], "note": "image only, PNG · safe area 1402×962 at x 1921, y 660" },
+  { "name": "iPhone 6.9\"", "sizes": ["1320x2868", "2868x1320"] },
+  { "name": "iPhone 6.7\"", "sizes": ["1290x2796", "2796x1290"] },
+  { "name": "iPhone 6.5\"", "sizes": ["1284x2778", "2778x1284"] },
+  { "name": "iPad 13\"", "sizes": ["2064x2752", "2752x2064"] },
+  { "name": "iPad 12.9\"", "sizes": ["2048x2732", "2732x2048"] },
+  { "name": "App preview iPhone", "sizes": ["886x1920", "1920x886"], "note": "video 15–30 s" },
+  { "name": "App preview iPad", "sizes": ["1200x1600", "1600x1200"], "note": "video 15–30 s" },
+  { "name": "In-app event", "sizes": ["1920x1080", "1080x1920"] }
+]
